@@ -1,7 +1,7 @@
 /* Overnight Desk service worker — network-first shell, never cache API or desk data.
-   v10 (GB-34 Copy on desk acts directly). v9 (GB-32 live screen frame, Paused · private). v8 (GB-31 bot cards, copy picks). v7 drops older shell caches (v6 and earlier, incl. the cache-first desk-shell-v1 that hung iOS Home Screen). */
-const CACHE = "desk-shell-v10";
-const SHELL = ["index.html", "app.css?v=10", "app.css", "app.js?v=10", "app.js", "chart.js?v=10", "chart.js", "manifest.json"];
+   v11 (GB-41 dedicated Copy tab). v10 (GB-34 Copy on desk acts directly). v9 (GB-32 live screen frame, Paused · private). v8 (GB-31 bot cards, copy picks). v7 drops older shell caches (v6 and earlier, incl. the cache-first desk-shell-v1 that hung iOS Home Screen). */
+const CACHE = "desk-shell-v11";
+const SHELL = ["index.html", "app.css?v=11", "app.css", "app.js?v=11", "app.js", "chart.js?v=11", "chart.js", "manifest.json"];
 
 self.addEventListener("install", (e) => {
   e.waitUntil(
