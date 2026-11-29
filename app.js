@@ -138,7 +138,7 @@
   const state = {
     tab: "home", data: null, err: null, activity: [], cfg: stored(), query: "",
     coins: {}, coinsA: {}, chartRange: "ALL", chartA: null, lastGoodAt: 0, nextPollAt: 0, screens: [],
-    decisionsA: {}, decOpen: {}, botNotes: {}, botBusy: {}, settingNotes: {}, settingsSig: "", settingsDirty: false
+    decisionsA: {}, decOpen: {}, botNotes: {}, botBusy: {}, settingNotes: {}, settingsSig: "", settingsDirty: false, copySig: "", copyDirty: false
   };
   /* LIVE CHART frame, double buffered: a new Image() loads off screen and is swapped in on load. */
   const frame = { name: "", src: "", ts: "", loadedAt: 0, requestedAt: 0, pending: false };
@@ -817,7 +817,7 @@
 
   function openSettingsGroup(group) {
     closeAllScreens();
-    showTab("account");
+    showTab(group === "Copy picks" ? "copy" : "account");
     const target = byId(groupId(group));
     if (target && target.scrollIntoView) target.scrollIntoView({ block: "start", behavior: reducedMotion() ? "auto" : "smooth" });
   }
@@ -2013,12 +2013,66 @@
     return String(v == null ? "" : v).trim();
   }
 
-  /* Every catalog row, grouped per bot. Rebuilt only when the catalog changes and nothing is being edited. */
+  function isCopySettingKey(key) {
+    const k = String(key || "");
+    return k.startsWith("picks.") || k.startsWith("copy_") || k === "max_on_copy";
+  }
+
+  function copyCatalog(d) {
+    const catalog = Array.isArray(d.settings_catalog) ? d.settings_catalog.filter((r) => r && typeof r === "object" && r.key) : null;
+    return catalog ? catalog.filter((r) => String(r.group || "") === "Copy picks") : null;
+  }
+
+  function handleOf(p) {
+    return String(p && p.handle || "").replace(/^@/, "");
+  }
+
+  function fresherPick(a, b) {
+    const ta = String(a.ts || ""), tb = String(b.ts || "");
+    if (ta !== tb) return ta > tb ? a : b;
+    const ra = num(a.rank) || 99, rb = num(b.rank) || 99;
+    return ra <= rb ? a : b;
+  }
+
+  function maxOnCopy(d) {
+    const rows = copyCatalog(d) || [];
+    const row = rows.find((r) => r.key === "max_on_copy");
+    const n = num(row && row.value);
+    return n != null && n >= 0 ? n : 2;
+  }
+
+  /* Current copy switches. state.picks marks copy_on on every last-7-list row of a
+     trader who is on now, so a trader who dropped off tonight's shortlist still appears.
+     Also accepts an optional d.copied / d.picks_on array if the desk later publishes it. */
+  function activeCopied(d) {
+    const by = {};
+    const add = (p) => {
+      if (!p || typeof p !== "object") return;
+      const h = handleOf(p);
+      if (!h) return;
+      const row = Object.assign({}, p, { handle: h, copy_on: true });
+      by[h] = by[h] ? fresherPick(by[h], row) : row;
+    };
+    (Array.isArray(d.picks) ? d.picks : []).forEach((p) => { if (p && p.copy_on) add(p); });
+    const extra = d.copied || d.picks_on || d.picks_copied;
+    if (Array.isArray(extra)) {
+      extra.forEach((item) => {
+        if (typeof item === "string") {
+          const h = item.replace(/^@/, "");
+          if (h && !by[h]) add({ handle: h, copy_on: true });
+        } else if (item && item.copy_on !== false) add(item);
+      });
+    }
+    return Object.keys(by).sort().map((h) => by[h]);
+  }
+
+  /* Every catalog row, grouped per bot. Copy picks live on the Copy tab. Rebuilt only
+     when the catalog changes and nothing is being edited. */
   function renderSettings(d) {
     const box = byId("settings");
     if (!box) return;
     const catalog = Array.isArray(d.settings_catalog) ? d.settings_catalog.filter((r) => r && typeof r === "object" && r.key) : null;
-    const sig = JSON.stringify([isPlanB(), !!state.data, catalog, Array.isArray(d.picks) ? d.picks : null]);
+    const sig = JSON.stringify([isPlanB(), !!state.data, catalog]);
     if (sig === state.settingsSig || state.settingsDirty) return;
     state.settingsSig = sig;
     clear(box);
@@ -2029,28 +2083,58 @@
     const groups = [];
     catalog.forEach((r) => {
       const g = String(r.group || "Other");
+      if (g === "Copy picks") return;
       if (groups.indexOf(g) < 0) groups.push(g);
     });
-    if (groups.indexOf("Copy picks") < 0) groups.push("Copy picks");
     groups.sort((a, b) => groupRank(a) - groupRank(b));
     groups.forEach((g) => {
       const card = el("div", "group-card");
       const head = el("h3", "", g);
       head.id = groupId(g);
       card.appendChild(head);
-      const rows = catalog.filter((r) => String(r.group || "Other") === g);
-      if (g === "Copy picks") appendPicks(card, rows, d);
-      rows.forEach((r) => {
-        if (g === "Copy picks" && (r.key === "picks.every" || r.key === "picks.time")) return;
-        card.appendChild(settingRow(r));
-      });
+      catalog.filter((r) => String(r.group || "Other") === g).forEach((r) => card.appendChild(settingRow(r)));
       box.appendChild(card);
     });
   }
 
-  /* 12.11 / P3 Copy picks: schedule (Plan B: the Telegram `set` command), one #1c1c1e card per trader of the
-     newest list (7d / 30d in green, Profile button, last buy row, "Copy on desk" switch), then the last 7 lists. */
-  function appendPicks(card, rows, d) {
+  /* GB-41: Copy tab — traders currently on copy (even if they dropped off tonight's
+     shortlist), the newest picks list + last 7 lists, then copy settings. */
+  function renderCopy(d) {
+    const box = byId("copy-body");
+    if (!box) return;
+    const rows = copyCatalog(d);
+    const sig = JSON.stringify([isPlanB(), !!state.data, rows, Array.isArray(d.picks) ? d.picks : null,
+      d.copied || d.picks_on || d.picks_copied || null]);
+    if (sig === state.copySig || state.copyDirty) return;
+    state.copySig = sig;
+    clear(box);
+    const active = activeCopied(d);
+    const cap = maxOnCopy(d);
+    box.appendChild(el("h2", "muted", "Copying now"));
+    box.appendChild(el("p", "acct-note muted", active.length
+      ? active.length + " of " + cap + " trader" + (cap === 1 ? "" : "s") + " on copy."
+      : "Not copying anyone. Max " + cap + " trader" + (cap === 1 ? "" : "s") + "."));
+    active.forEach((p) => box.appendChild(traderCard(p)));
+    box.appendChild(el("h2", "muted", "Picks"));
+    appendPicksLists(box, d);
+    const card = el("div", "group-card");
+    const head = el("h3", "", "Settings");
+    head.id = groupId("Copy picks");
+    card.appendChild(head);
+    if (!rows) {
+      if (state.data) card.appendChild(el("p", "acct-note muted", "Settings not published yet"));
+    } else {
+      appendPicksSchedule(card, rows);
+      rows.forEach((r) => {
+        if (r.key === "picks.every" || r.key === "picks.time") return;
+        card.appendChild(settingRow(r));
+      });
+    }
+    box.appendChild(card);
+  }
+
+  /* 12.11 / P3 schedule (Plan B: the Telegram `set` command). */
+  function appendPicksSchedule(card, rows) {
     const every = rows.find((r) => r.key === "picks.every") || {};
     const time = rows.find((r) => r.key === "picks.time") || {};
     const wrap = el("div", "setting");
@@ -2074,6 +2158,10 @@
       ? "The copy-picks routine sends the list every " + cur + " from " + (time.value || "21:30") + " (Telegram)."
       : "Off: no list is sent."));
     card.appendChild(wrap);
+  }
+
+  /* Newest list (7d / 30d in green, Profile button, last buy row, "Copy on desk" switch), then the last 7 lists. */
+  function appendPicksLists(card, d) {
     const picks = Array.isArray(d.picks) ? d.picks.filter((p) => p && typeof p === "object") : [];
     if (!picks.length) {
       card.appendChild(el("p", "acct-note muted", "No picks yet"));
@@ -2111,7 +2199,7 @@
      reverts on failure; the Telegram text stays only as the fallback when the Worker can't be reached.
      Plan A (desk link with token) calls the desk API directly. */
   const copyOps = {};   /* handle -> {want, status: pending|ok|failed, msg, until, fallback, slow} */
-  const copyUi = {};    /* handle -> nodes of the card on screen */
+  const copyUi = {};    /* handle -> nodes of each card on screen (Copying now + latest list) */
 
   function cmdUrl(suffix) {
     const origin = (state.cfg.base || "").replace(/\/+$/, "");
@@ -2128,31 +2216,39 @@
     return serverOn;
   }
 
+  function copyUis(handle) {
+    const list = (copyUi[handle] || []).filter((ui) => ui.sw && ui.sw.isConnected);
+    copyUi[handle] = list;
+    return list;
+  }
+
   function paintCopy(handle) {
-    const ui = copyUi[handle];
-    if (!ui || !ui.sw.isConnected) return;
-    const on = copyShown(handle, ui.serverOn);
+    const uis = copyUis(handle);
+    if (!uis.length) return;
+    const on = copyShown(handle, uis[0].serverOn);
     const op = copyOps[handle];
-    ui.sw.setAttribute("aria-checked", String(!!on));
-    ui.sw.classList.toggle("busy", !!op && op.status === "pending");
-    ui.sw.disabled = !!op && op.status === "pending";
-    if (!op) { setMsg(ui.msg, "", false); ui.fb.classList.add("hidden"); return; }
-    if (op.status === "pending") {
-      setMsg(ui.msg, op.slow ? "Still waiting for the desk…" : "Waiting for the desk…", false);
-      ui.msg.classList.remove("ok");
-    } else if (op.status === "ok") {
-      setMsg(ui.msg, op.msg || "Confirmed", false);
-    } else {
-      setMsg(ui.msg, op.msg || "Failed", true);
-    }
-    clear(ui.fb);
-    if (op.status === "failed" && op.fallback) {
-      ui.fb.classList.remove("hidden");
-      ui.fb.appendChild(el("p", "acct-note muted", "Send this in Telegram instead:"));
-      ui.fb.appendChild(commandRow(ui.cmdOf(op.want)).node);
-    } else {
-      ui.fb.classList.add("hidden");
-    }
+    uis.forEach((ui) => {
+      ui.sw.setAttribute("aria-checked", String(!!on));
+      ui.sw.classList.toggle("busy", !!op && op.status === "pending");
+      ui.sw.disabled = !!op && op.status === "pending";
+      if (!op) { setMsg(ui.msg, "", false); ui.fb.classList.add("hidden"); return; }
+      if (op.status === "pending") {
+        setMsg(ui.msg, op.slow ? "Still waiting for the desk…" : "Waiting for the desk…", false);
+        ui.msg.classList.remove("ok");
+      } else if (op.status === "ok") {
+        setMsg(ui.msg, op.msg || "Confirmed", false);
+      } else {
+        setMsg(ui.msg, op.msg || "Failed", true);
+      }
+      clear(ui.fb);
+      if (op.status === "failed" && op.fallback) {
+        ui.fb.classList.remove("hidden");
+        ui.fb.appendChild(el("p", "acct-note muted", "Send this in Telegram instead:"));
+        ui.fb.appendChild(commandRow(ui.cmdOf(op.want)).node);
+      } else {
+        ui.fb.classList.add("hidden");
+      }
+    });
   }
 
   function copyFail(handle, op, text, fallback) {
@@ -2169,7 +2265,7 @@
   }
 
   async function copyToggle(handle) {
-    const ui = copyUi[handle];
+    const ui = copyUis(handle)[0];
     if (!ui) return;
     const cur = copyOps[handle];
     if (cur && cur.status === "pending") return;
@@ -2264,7 +2360,7 @@
     const cmd = typeof p.copy_command === "string" && p.copy_command ? p.copy_command : ("copy " + handle + (p.copy_on ? " off" : " on"));
     const msg = el("p", "setting-msg hidden");
     const fb = el("div", "copy-fallback hidden");
-    copyUi[handle] = { sw: sw, msg: msg, fb: fb, serverOn: !!p.copy_on, cmd: cmd, cmdOf: (on) => "copy " + handle + (on ? " on" : " off") };
+    copyUis(handle).push({ sw: sw, msg: msg, fb: fb, serverOn: !!p.copy_on, cmd: cmd, cmdOf: (on) => "copy " + handle + (on ? " on" : " off") });
     sw.addEventListener("click", () => copyToggle(handle));
     const hit = el("span", "switch-hit");
     hit.appendChild(sw);
@@ -2272,7 +2368,7 @@
     c.appendChild(row);
     c.appendChild(msg);
     c.appendChild(fb);
-    paintCopy(handle);
+    queueMicrotask(() => paintCopy(handle));
     return c;
   }
 
@@ -2290,7 +2386,8 @@
     setMsg(msg, note && note.text, note && note.err);
     const touch = () => {
       if (ro) return;
-      state.settingsDirty = true;
+      if (isCopySettingKey(key)) state.copyDirty = true;
+      else state.settingsDirty = true;
       delete state.settingNotes[key];
       setMsg(msg, "", false);
     };
@@ -2455,7 +2552,8 @@
   function showTab(name) {
     state.tab = name;
     if (name !== "account") state.settingsDirty = false;
-    ["home", "pool", "bots", "activity", "account"].forEach((t) => {
+    if (name !== "copy") state.copyDirty = false;
+    ["home", "pool", "copy", "bots", "activity", "account"].forEach((t) => {
       const section = document.getElementById("tab-" + t);
       if (section) section.classList.toggle("hidden", t !== name);
       const btn = document.querySelector('[data-tab="' + t + '"]');
@@ -2521,6 +2619,7 @@
     renderBell();
     renderAccount(d);
     renderSettings(d);
+    renderCopy(d);
     refreshFrame(false);
     showTab(state.tab);
     refreshScreen();
@@ -2685,5 +2784,5 @@
   }, POLL_MS);
   setInterval(tickPoolCountdowns, 1000);
   setInterval(tickSecond, 1000);
-  if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js?v=10").catch(() => {});
+  if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js?v=11").catch(() => {});
 })();

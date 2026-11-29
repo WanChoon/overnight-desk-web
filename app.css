@@ -68,10 +68,14 @@ button { font: inherit; color: inherit; background: none; border: 0; }
 .card { background: var(--card); border-radius: 22px; padding: 16px; margin: 12px 0; }
 canvas { width: 100%; height: auto; display: block; }
 .tabs { position: fixed; left: 0; right: 0; bottom: 0; display: flex; justify-content: space-around;
-  padding: 8px 8px calc(8px + var(--safe-bottom)); background: rgba(22,22,22,0.86);
+  padding: 6px 2px calc(8px + var(--safe-bottom)); background: rgba(22,22,22,0.86);
   backdrop-filter: blur(20px); -webkit-backdrop-filter: blur(20px); border-top: 1px solid var(--sep); }
-.tabs button { min-width: 44px; min-height: 44px; color: var(--secondary); font-size: 13px; padding: 0 4px; }
+.tabs button { flex: 1 1 0; min-width: 0; min-height: 44px; color: var(--secondary); font-size: 12px;
+  letter-spacing: -0.02em; padding: 0 1px; white-space: nowrap; text-align: center; }
 .tabs button.active { color: var(--text); }
+@media (max-width: 360px) {
+  .tabs button { font-size: 11px; }
+}
 .bot-card { background: var(--card); border-radius: 18px; padding: 14px; min-width: 220px; max-width: 280px; }
 .carousel { display: flex; gap: 12px; overflow-x: auto; scroll-snap-type: x mandatory; -webkit-overflow-scrolling: touch; }
 .carousel > * { scroll-snap-align: start; }
@@ -341,3 +345,8 @@ body.has-screen { overflow: hidden; }
 .trader-nums .up { color: var(--green); }
 .trader-nums .down { color: var(--red); }
 .trader-last { display: block; font-size: 13px; margin-bottom: 4px; overflow-wrap: anywhere; }
+
+/* GB-41 Copy tab */
+#tab-copy > h2 { margin-bottom: 4px; }
+#tab-copy h2.muted, #tab-copy h3 { font-size: 15px; margin: 16px 0 4px; scroll-margin-top: 16px; }
+#copy-body > .trader-card { margin: 8px 0; }
