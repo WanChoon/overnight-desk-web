@@ -138,7 +138,8 @@
   const state = {
     tab: "home", data: null, err: null, activity: [], cfg: stored(), query: "",
     coins: {}, coinsA: {}, chartRange: "ALL", chartA: null, lastGoodAt: 0, nextPollAt: 0, screens: [],
-    decisionsA: {}, decOpen: {}, botNotes: {}, botBusy: {}, settingNotes: {}, settingsSig: "", settingsDirty: false, copySig: "", copyDirty: false
+    decisionsA: {}, decOpen: {}, botNotes: {}, botBusy: {}, settingNotes: {}, settingsSig: "", settingsDirty: false, copySig: "", copyDirty: false,
+    poolFilter: null
   };
   /* LIVE CHART frame, double buffered: a new Image() loads off screen and is swapped in on load. */
   const frame = { name: "", src: "", ts: "", loadedAt: 0, requestedAt: 0, pending: false };
@@ -1293,6 +1294,84 @@
     return s;
   }
 
+  function poolCandidateMatch(row, filter) {
+    const s = String((row && row.status) || "");
+    if (filter === "in_pool") return true;
+    if (filter === "waiting_age") return s === "waiting pool age";
+    if (filter === "waiting_pair") return s.indexOf("waiting DexScreener pair") === 0;
+    if (filter === "in_review") return s === "in Analyst" || s === "passed → Brain";
+    return false;
+  }
+
+  function poolScannerPassed(row) {
+    const status = String((row && row.status) || "");
+    const verdict = String((row && row.verdict) || "").toUpperCase();
+    const bot = String((row && row.bot) || "").toLowerCase();
+    if (status === "pass" || status === "bought") return true;
+    if (verdict === "PASS" || verdict === "BUY") return true;
+    // "passed" on the Pool summary is Scanner-passed. A later Analyst/Brain
+    // reject still belongs in this filter when the row names that bot.
+    return !!(bot && bot !== "scanner");
+  }
+
+  function poolFinalMatch(row, filter) {
+    if (filter === "passed") return poolScannerPassed(row);
+    if (filter === "killed") {
+      const status = String((row && row.status) || "");
+      const verdict = String((row && row.verdict) || "").toUpperCase();
+      return status === "kill" || verdict === "REJECT" || verdict === "KILL" || verdict === "SKIP";
+    }
+    return false;
+  }
+
+  function poolVisibleCandidates(view, q, filter) {
+    const show = !filter || filter === "in_pool" || filter === "waiting_age" || filter === "waiting_pair" || filter === "in_review";
+    if (!show) return [];
+    let rows = view.candidates;
+    if (filter && filter !== "in_pool") rows = rows.filter((row) => poolCandidateMatch(row, filter));
+    if (q) rows = rows.filter((row) => poolHit(row, q));
+    return rows;
+  }
+
+  function poolVisibleFinals(view, q, filter) {
+    const show = !filter || filter === "passed" || filter === "killed";
+    if (!show) return [];
+    let rows = view.finals;
+    if (filter === "passed" || filter === "killed") rows = rows.filter((row) => poolFinalMatch(row, filter));
+    if (q) rows = rows.filter((row) => poolHit(row, q));
+    return rows;
+  }
+
+  function poolFilterEmptyText(filter, counts, q, activeLen, finalLen) {
+    const shown = activeLen + finalLen;
+    if (shown) return "";
+    const passedN = counts.passed_tonight == null ? 0 : Number(counts.passed_tonight);
+    const killedN = counts.killed_tonight == null ? 0 : Number(counts.killed_tonight);
+    if (filter === "passed" && passedN > 0) {
+      return q
+        ? "No passed coins in the loaded list match this search."
+        : "Passed earlier tonight, but not in the latest 20 Recent rows. Later kills pushed it out of this list.";
+    }
+    if (filter === "killed" && killedN > 0) {
+      return q
+        ? "No killed coins in the loaded list match this search."
+        : "Some killed coins are no longer in the latest 20 Recent rows.";
+    }
+    if (filter || q) return "Nothing in this filter right now";
+    return "Nothing in the pool tonight";
+  }
+
+  function poolFinalBits(row) {
+    const bits = [];
+    if (poolScannerPassed(row)) bits.push("Scanner passed");
+    const bot = String((row && row.bot) || "").trim();
+    const why = rowDetail(row) || (row && row.reason) || "";
+    if (why) bits.push(why);
+    else if (bot) bits.push(bot.charAt(0).toUpperCase() + bot.slice(1));
+    if (row && row.mint_short) bits.push(row.mint_short);
+    return bits;
+  }
+
   function renderPool() {
     const chips = document.getElementById("pool-chips");
     const empty = document.getElementById("pool-empty");
@@ -1303,25 +1382,32 @@
     const view = poolData(state.data || {});
     const q = (state.query || "").toLowerCase();
     const counts = view.counts;
+    const filter = state.poolFilter || null;
     const chipDefs = [
-      [counts.in_pool, "in pool"],
-      [counts.waiting_age, "waiting age"],
-      [counts.waiting_pair, "waiting pair"],
-      [counts.in_review, "in review"],
-      [counts.passed_tonight, "passed"],
-      [counts.killed_tonight, "killed"],
+      ["in_pool", counts.in_pool, "in pool"],
+      ["waiting_age", counts.waiting_age, "waiting age"],
+      ["waiting_pair", counts.waiting_pair, "waiting pair"],
+      ["in_review", counts.in_review, "in review"],
+      ["passed", counts.passed_tonight, "passed"],
+      ["killed", counts.killed_tonight, "killed"],
     ];
     clear(chips);
     chipDefs.forEach((item) => {
-      const n = item[0] == null ? 0 : item[0];
-      const chip = el("span", "pill");
-      chip.textContent = n + " " + item[1];
+      const key = item[0];
+      const n = item[1] == null ? 0 : item[1];
+      const chip = el("button", "pill");
+      chip.type = "button";
+      chip.textContent = n + " " + item[2];
+      chip.setAttribute("aria-pressed", filter === key ? "true" : "false");
+      chip.setAttribute("aria-label", "Filter to " + n + " " + item[2]);
+      chip.addEventListener("click", () => {
+        state.poolFilter = (state.poolFilter === key) ? null : key;
+        renderPool();
+      });
       chips.appendChild(chip);
     });
-    const rows = q ? view.candidates.filter((row) => poolHit(row, q)) : view.candidates;
+    const rows = poolVisibleCandidates(view, q, filter);
     clear(list);
-    if (empty) empty.classList.toggle("hidden", rows.length > 0 || (q && view.candidates.length > 0));
-    if (empty && q && !rows.length && view.candidates.length) empty.classList.add("hidden");
     const nowMs = Date.now();
     rows.forEach((row) => {
       const wrap = el("div", "pool-row");
@@ -1347,8 +1433,11 @@
       wrap.appendChild(sub);
       list.appendChild(wrap);
     });
-    const finals = q ? view.finals.filter((row) => poolHit(row, q)) : view.finals;
-    if (finalsHead) finalsHead.classList.toggle("hidden", !finals.length);
+    const finals = poolVisibleFinals(view, q, filter);
+    if (finalsHead) {
+      finalsHead.textContent = filter === "passed" ? "Passed" : (filter === "killed" ? "Killed" : "Recent");
+      finalsHead.classList.toggle("hidden", !finals.length);
+    }
     if (finalsBox) {
       clear(finalsBox);
       finals.forEach((row) => {
@@ -1359,19 +1448,23 @@
         top.appendChild(symbol);
         const info = pillInfo(row);
         if (info) top.appendChild(el("span", info.className, info.label));
+        if (poolScannerPassed(row) && String((row && row.status) || "") !== "pass") {
+          top.appendChild(el("span", "pill mini pass", "Scanner passed"));
+        }
         wrap.appendChild(top);
         const sub = el("div", "pool-sub");
         const detail = el("span", "pool-source muted");
-        const bits = [];
-        const why = rowDetail(row) || (row && row.reason) || "";
-        if (why) bits.push(why);
-        if (row && row.mint_short) bits.push(row.mint_short);
-        fillText(detail, bits.join(" · "), q);
+        fillText(detail, poolFinalBits(row).join(" · "), q);
         sub.appendChild(detail);
         if (row && row.ts) sub.appendChild(el("span", "activity-time muted", formatWhen(row.ts)));
         wrap.appendChild(sub);
         finalsBox.appendChild(wrap);
       });
+    }
+    if (empty) {
+      const msg = poolFilterEmptyText(filter, counts, q, rows.length, finals.length);
+      empty.textContent = msg || "Nothing in the pool tonight";
+      empty.classList.toggle("hidden", !msg);
     }
   }
 
@@ -1382,7 +1475,8 @@
     const view = poolData(state.data || {});
     const nowMs = Date.now();
     const nodes = list.querySelectorAll(".pool-row");
-    const rows = (state.query ? view.candidates.filter((row) => poolHit(row, (state.query || "").toLowerCase())) : view.candidates);
+    const q = (state.query || "").toLowerCase();
+    const rows = poolVisibleCandidates(view, q, state.poolFilter || null);
     nodes.forEach((node, i) => {
       const row = rows[i];
       if (!row) return;
@@ -2784,5 +2878,5 @@
   }, POLL_MS);
   setInterval(tickPoolCountdowns, 1000);
   setInterval(tickSecond, 1000);
-  if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js?v=11").catch(() => {});
+  if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js?v=12").catch(() => {});
 })();
