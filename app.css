@@ -298,6 +298,10 @@ body.has-screen { overflow: hidden; }
 .picks-row { display: flex; justify-content: space-between; gap: 8px; padding: 10px 0; border-top: 1px solid var(--sep); font-size: 13px; }
 
 .pool-chips { display: flex; flex-wrap: wrap; gap: 8px; margin: 4px 0 12px; }
+.pool-chips button.pill { cursor: pointer; border: 1px solid transparent; color: inherit;
+  min-height: 32px; touch-action: manipulation; }
+.pool-chips button.pill[aria-pressed="true"] { background: var(--text); color: var(--bg);
+  border-color: var(--text); }
 .pool-row { display: flex; flex-direction: column; align-items: stretch; gap: 4px; padding: 12px 0; border-bottom: 1px solid var(--sep); min-height: 44px; }
 .pool-top, .pool-sub { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
 .pool-symbol { font-weight: 600; }
